@@ -53,9 +53,11 @@ function gate(inner){$('#shell').hidden=true;const g=$('#gate');g.hidden=false;g
 function gateOff(){$('#gate').hidden=true;$('#gate').innerHTML='';$('#shell').hidden=false}
 
 function authView(mode='login',note=''){
-  const t={login:['Sign in to FSA','Sign in'],signup:['Create your FSA account','Create account'],forgot:['Reset your password','Send reset link']}[mode];
+  const t={login:['Sign in to FSA','Sign in'],signup:['Create your FSA account','Create account'],forgot:['Reset your password','Continue']}[mode];
   gate(`<form data-form="auth" data-mode="${mode}"><p class="kick">Tutors · Students · Freelancers</p><h1>${t[0]}</h1>${note?`<p>${esc(note)}</p>`:''}
-  <label class="field"><span>Email</span><input name="email" type="email" required autocomplete="email"></label>
+  ${mode==='signup'?'<label class="field"><span>Email</span><input name="email" type="email" required autocomplete="email"></label>'
+   /* 15 Dec 2026: sign in (and reset) with the EMAIL or the USER ID, e.g. "admin FSA" */
+   :'<label class="field"><span>Email or User ID</span><input name="email" type="text" required autocomplete="username" placeholder="you@example.com or your User ID"></label>'}
   ${mode!=='forgot'?`<label class="field"><span>Password${mode==='signup'?' (at least 8 characters)':''}</span><input name="password" type="password" required minlength="${mode==='signup'?8:6}" autocomplete="${mode==='signup'?'new-password':'current-password'}"></label>`:''}
   <button class="btn red">${t[1]}</button><p class="err" id="gerr"></p>
   <p class="small" style="color:#9aa5af">${mode==='login'?'New to FSA? <a href="#" data-act="authmode" data-id="signup" style="color:#ff5a4f">Create an account</a> · <a href="#" data-act="authmode" data-id="forgot" style="color:#ff5a4f">Forgot password?</a>':'<a href="#" data-act="authmode" data-id="login" style="color:#ff5a4f">Back to sign in</a>'}</p></form>`);
@@ -122,15 +124,40 @@ async function logLogin(how){
   try{await q(S.sb.from('accounts').update({logins}).eq('user_id',S.uid))}catch(e){}
 }
 
+/* ---------- 15 Dec 2026: User ID sign-in + password reset with the security question ---------- */
+// an email is used as it is; a User ID (e.g. "admin FSA") is turned into the account's sign-in email by the server
+async function loginEmail(v){v=String(v||'').trim();if(v.includes('@'))return v;return await q(S.sb.rpc('login_email',{p_id:v}))}
+async function sendResetLink(email){const{error}=await S.sb.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});if(error)throw error;authView('login','If that email has an account, a reset link is on its way.')}
+function resetByQuestion(login,qn){
+  gate(`<form data-form="qreset" data-login="${esc(login)}"><p class="kick">Forgot password</p><h1>Answer your security question</h1>
+  <p class="mut">${esc(qn)}</p>
+  <label class="field"><span>Your answer (not case-sensitive)</span><input name="a" required autocomplete="off"></label>
+  <label class="field"><span>New password (at least 8 characters)</span><input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+  <label class="field"><span>Type the new password again</span><input name="password2" type="password" required minlength="8" autocomplete="new-password"></label>
+  <button class="btn red">Save new password</button><p class="err" id="gerr"></p>
+  <p class="small" style="color:#9aa5af">${login.includes('@')?`<a href="#" data-act="emailreset" data-id="${esc(login)}" style="color:#ff5a4f">Send me an email link instead</a> · `:''}<a href="#" data-act="authmode" data-id="login" style="color:#ff5a4f">Back to sign in</a></p></form>`);
+}
 const gateForms={
   async auth(f,form){const mode=form.dataset.mode;const sb=S.sb;$('#gerr').textContent='';
     try{
-      if(mode==='login'){const{data,error}=await sb.auth.signInWithPassword({email:f.email,password:f.password});if(error)throw error;await afterLogin(data.session)}
+      if(mode==='login'){const email=await loginEmail(f.email);if(!email)throw new Error('Invalid login');
+        const{data,error}=await sb.auth.signInWithPassword({email,password:f.password});if(error)throw error;await afterLogin(data.session)}
       if(mode==='signup'){const{data,error}=await sb.auth.signUp({email:f.email,password:f.password,options:{emailRedirectTo:location.origin+location.pathname}});if(error)throw error;
         if(data.session)await afterLogin(data.session);else authView('login','Check your email and click the confirmation link, then sign in.')}
-      if(mode==='forgot'){const{error}=await sb.auth.resetPasswordForEmail(f.email,{redirectTo:location.origin+location.pathname});if(error)throw error;authView('login','If that email has an account, a reset link is on its way.')}
-    }catch(e){const m=String(e.message||'');$('#gerr').textContent=/Invalid login/i.test(m)?'Email or password is wrong.':/confirm/i.test(m)?'Please confirm your email first. Check your inbox.':m}
+      // 15 Dec 2026: FORGOT PASSWORD. Step 1 asks for the email or User ID. If the account has a security question, the member answers it
+      // and chooses a new password right here (no email needed). Otherwise (or on request) the email reset link is sent as before.
+      if(mode==='forgot'){const login=f.email.trim();const qn=await q(sb.rpc('reset_question',{p_login:login}));
+        if(qn){resetByQuestion(login,qn);return}
+        if(login.includes('@')){await sendResetLink(login);return}
+        throw new Error('No security question is set for that User ID. Ask the FSA admin to reset your password.')}
+    }catch(e){const m=String(e.message||'');$('#gerr').textContent=/Invalid login/i.test(m)?'Email / User ID or password is wrong.':/confirm/i.test(m)?'Please confirm your email first. Check your inbox.':m}
   },
+  // 15 Dec 2026: answer the security question + new password -> the server checks the answer and saves the password (5 tries, then 15 min lock)
+  async qreset(f,form){$('#gerr').textContent='';
+    if(f.password!==f.password2){$('#gerr').textContent='The two passwords are not the same.';return}
+    const r=await q(S.sb.rpc('reset_password_with_answer',{p_login:form.dataset.login,p_answer:f.a,p_new:f.password}));
+    if(r==='OK'){authView('login','Password changed. Sign in with your new password.');return}
+    $('#gerr').textContent=r==='LOCKED'?'Too many wrong answers. Please wait 15 minutes and try again.':r==='SHORT'?'The new password needs at least 8 characters.':'That answer is not right. Check it and try again.'},
   async newpass(f){const{error}=await S.sb.auth.updateUser({password:f.password});if(error){$('#gerr').textContent=error.message;return}toast('Password changed.');const{data:{session}}=await S.sb.auth.getSession();S.uid=null;afterLogin(session)},
   async onboard(f,form){
     const roles=new FormData(form).getAll('roles');
@@ -364,6 +391,8 @@ V.profile={html(){const p=me();return`<div class="head"><div><h1>Your profile</h
 <h3 style="margin-top:14px">My payments</h3><div id="mypay" class="list"></div></section>
 <section class="panel"><h2>Security</h2><p class="small">Your question: <b>${esc(S.acct?.q)}</b></p>
 <form data-form="changeq"><label class="field"><span>Current answer</span><input name="old" required autocomplete="off"></label><label class="field"><span>New question</span><select name="q">${opt(QS.map(q=>[q,q]),S.acct?.q)}</select></label><label class="field"><span>New answer</span><input name="a" required minlength="2" autocomplete="off"></label><button class="btn sm">Change security question</button></form>
+<hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
+<form data-form="changepw"><h3>Change password</h3><label class="field"><span>Current password</span><input name="old" type="password" required autocomplete="current-password"></label><label class="field"><span>New password (at least 8 characters)</span><input name="password" type="password" required minlength="8" autocomplete="new-password"></label><label class="field"><span>Type the new password again</span><input name="password2" type="password" required minlength="8" autocomplete="new-password"></label><button class="btn sm">Change password</button></form>
 <hr style="border:0;border-top:1px solid var(--line);margin:14px 0"><div class="acts"><button class="btn sm" data-act="forget">Forget this device</button><button class="btn sm" data-act="signout">Sign out</button></div>
 <h3 style="margin-top:14px">Recent sign-ins</h3><table class="stack"><thead><tr><th>When</th><th>Device</th><th>How</th></tr></thead><tbody>${(S.acct?.logins||[]).map(l=>`<tr><td>${esc(new Date(l.at).toLocaleString())}</td><td>${esc(l.device)}</td><td>${esc(l.how)}</td></tr>`).join('')}</tbody></table></section></div></div>`},
 fill(){header();const pc=$('#pcoins');if(pc)pc.textContent=(me().coins??0)+' coins';
@@ -375,7 +404,7 @@ const curTheme=()=>{const t=LS.get('fsa_theme');return t==='light'||t==='dark'?t
 function applyTheme(t){const r=document.documentElement;if(t==='light'||t==='dark'){r.dataset.fsaTheme=t;LS.set('fsa_theme',t)}else{delete r.dataset.fsaTheme;LS.del('fsa_theme')}}
 V.settings={html:()=>`<h1>Settings</h1><section class="panel"><h2>Appearance</h2><p class="mut">Choose how FSA looks on this device.</p>
 <div class="themes" role="radiogroup" aria-label="Theme">${THEMES.map(([k,n,d,c])=>`<button class="th ${curTheme()===k?'on':''}" role="radio" aria-checked="${curTheme()===k}" data-act="theme" data-id="${k}"><div class="prev ${c}" aria-hidden="true"><i></i><b><span></span><span></span><span></span><span></span></b></div><span>${n}</span><span class="small mut" style="font-weight:400">${d}</span></button>`).join('')}</div></section>
-<section class="panel" style="margin-top:16px"><h2>Account & security</h2><p class="mut">Change your security question, see recent sign-ins, or forget this device on your Profile page.</p><a class="btn" href="#profile">Open Profile</a></section>`,
+<section class="panel" style="margin-top:16px"><h2>Account & security</h2><p class="mut">Change your password or security question, see recent sign-ins, or forget this device on your Profile page.</p><a class="btn" href="#profile">Open Profile</a></section>`,
 fill(){document.querySelectorAll('.th').forEach(b=>{const on=b.dataset.id===curTheme();b.classList.toggle('on',on);b.setAttribute('aria-checked',on)})}};
 
 V.admin={html:()=>S.owner?`<h1>Admin</h1><p class="mut">Only FSA admins see this page.</p><div class="stats" id="astats" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:16px"></div>
@@ -399,6 +428,7 @@ const safe=fn=>async(...a)=>{try{await fn(...a)}catch(e){toast(errMsg(e));consol
 const acts={
  reload:()=>location.reload(),close:closeModal,
  authmode(m){authView(m)},
+ emailreset(e){return sendResetLink(e)}, // 15 Dec 2026: 'Send me an email link instead'
  async signout(){LS.del(trustKey());await sb().auth.signOut();location.hash='';location.reload()},
  async reqreset(){const t=new Date().toISOString();await q(sb().from('accounts').update({reset_req:t}).eq('user_id',S.uid));S.acct.resetReq=Date.parse(t);secCheck()},
  tab(id){S.tab=id;if(S.route==='my')V.my.fill()},
@@ -455,6 +485,11 @@ const forms={
  async profile(f,form){const fd=new FormData(form);const roles=fd.getAll('roles');if(!roles.length){toast('Choose at least one role.');return}
   await q(sb().from('profiles').update({roles,name:f.name.trim(),headline:f.headline.trim(),bio:f.bio.trim(),country:f.country,city:f.city.trim(),subjects:list(f.subjects),skills:list(f.skills),rate:f.rate?Number(f.rate):null,currency:f.currency,unit:f.unit,modes:fd.getAll('modes'),languages:f.languages.trim()}).eq('id',S.uid));
   reload('profiles');toast('Profile saved.')},
+ // 15 Dec 2026: change the password while signed in (the current password is checked first)
+ async changepw(f,form){if(f.password!==f.password2){toast('The two new passwords are not the same.');return}
+  const{error:e1}=await sb().auth.signInWithPassword({email:S.email,password:f.old});if(e1){toast('Current password is wrong.');return}
+  const{error}=await sb().auth.updateUser({password:f.password});if(error){toast(error.message);return}
+  form.reset();toast('Password changed.')},
  async changeq(f,form){if((await hash(S.acct.salt+norm(f.old)))!==S.acct.h){toast('Current answer is wrong.');return}
   const salt=rid(),h=await hash(salt+norm(f.a));await q(sb().from('accounts').update({q:f.q,salt,h}).eq('user_id',S.uid));Object.assign(S.acct,{q:f.q,salt,h});form.reset();toast('Security question changed.');route_()},
  async pay(f){await rpc('submit_payment',{p_pack:f.pack,p_method:f.method,p_tid:f.tid,p_from:f.from,p_name:f.name});closeModal();reload('payment_requests');toast('Payment submitted. Coins will be added after verification.')},
