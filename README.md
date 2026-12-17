@@ -125,6 +125,15 @@ Change coin prices any time in **Table Editor → coin_packs** (columns `coins` 
 
 ---
 
+## Update 15 Dec 2026 · Admin user ID + password reset
+
+- **Admin account (already created in the live database):** sign in with the User ID **admin FSA** (capitals and spaces do not matter) and the password you chose. It is an FSA admin (Admin tab). On the first sign-in FSA asks the welcome questions and a **security question**: answer it, because that is how the admin can reset a forgotten password. The account uses an internal address (`adminfsa@fsa-academy.local`) that receives no mail.
+- **Sign in with email or User ID:** the sign-in box accepts either.
+- **Forgot password?** Enter your email or User ID, answer **your security question**, and choose a new password on the spot (no email needed). 5 wrong answers lock the reset for 15 minutes. Members with an email can still choose **"Send me an email link instead"**.
+- **Change password while signed in:** Profile → Security → *Change password* (asks for the current password first).
+- Database part: `supabase/002_user_id_and_password_reset.sql` (already applied to the live project; run it once only on a NEW project). It does not contain any password.
+- To give another member a User ID, in Supabase SQL Editor: `insert into public.login_ids (user_id, login_id) values ((select id from auth.users where email = 'them@example.com'), 'theirid');` (lower case, no spaces).
+
 ## How it works (for your developer)
 
 - **Front end:** plain HTML + JavaScript (no build). `app.js` uses `@supabase/supabase-js@2` from jsDelivr.
